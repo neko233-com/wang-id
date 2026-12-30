@@ -1,0 +1,118 @@
+// wang-id — 64-bit Snowflake IDs: 41-bit ms timestamp, 10-bit worker, 12-bit sequence.
+// Arithmetic only (Wang has no bitwise operators). Pure Wang.
+
+const EPOCH_MS: int64 = 1704067200000;
+const LAST_MS: int64 = 3903090455551;
+const WORKER_SPAN: int64 = 1024;
+const SEQ_SPAN: int64 = 4096;
+
+pub class Snowflake {
+    Ok: bool;
+    Worker: int64;
+    LastMs: int64;
+    Seq: int64;
+
+    fn Bump(now_ms: int64) -> int64 {
+        if (now_ms < self.LastMs) {
+            return self.LastMs;
+        }
+        return now_ms;
+    }
+
+    // Advance using an injected clock value; deterministic and never sleeps.
+    pub fn NextAt(now_ms: int64) -> int64 {
+        if (!self.Ok || self.Worker < 0 || self.Worker >= WORKER_SPAN ||
+            self.LastMs < EPOCH_MS - 1 || self.LastMs > LAST_MS || self.Seq < 0 || self.Seq >= SEQ_SPAN ||
+            now_ms > LAST_MS || (self.LastMs < EPOCH_MS && now_ms < EPOCH_MS)) { return -1; }
+        var t: int64 = self.Bump(now_ms);
+        var seq: int64 = 0;
+        if (t == self.LastMs) {
+            seq = self.Seq + 1;
+            if (seq >= SEQ_SPAN) {
+                if (t == LAST_MS) { return -1; }
+                t += 1;
+                seq = 0;
+            }
+        }
+        self.LastMs = t;
+        self.Seq = seq;
+        const delta: int64 = t - EPOCH_MS;
+        return delta * WORKER_SPAN * SEQ_SPAN + self.Worker * SEQ_SPAN + seq;
+    }
+
+    pub fn Next() -> int64 {
+        return self.NextAt(Time.NowMs());
+    }
+}
+
+pub fn New(worker: int64) -> Snowflake {
+    return new Snowflake { Ok: worker >= 0 && worker < WORKER_SPAN, Worker: worker, LastMs: EPOCH_MS - 1, Seq: 0 };
+}
+
+pub class Parts {
+    Ok: bool;
+    TimestampMs: int64;
+    Worker: int64;
+    Sequence: int64;
+}
+
+pub fn Parse(id: int64) -> Parts {
+    if (id < 0) { return new Parts { Ok:false, TimestampMs:0, Worker:0, Sequence:0 }; }
+    const seq: int64 = id % SEQ_SPAN;
+    const rest: int64 = id / SEQ_SPAN;
+    const worker: int64 = rest % WORKER_SPAN;
+    const delta: int64 = rest / WORKER_SPAN;
+    return new Parts { Ok:true, TimestampMs: EPOCH_MS + delta, Worker: worker, Sequence: seq };
+}
+
+fn Alphabet() -> string {
+    return "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+}
+
+pub fn ToBase62(value: int64) -> string {
+    if (value == 0) { return "0"; }
+    const alpha: string = Alphabet();
+    var n: int64 = value;
+    if (n > 0) { n = -n; }
+    var out: string = "";
+    while (n < 0) {
+        const digit: int64 = -(n % 62);
+        out = alpha.Substr(digit as int32, 1) + out;
+        n = n / 62;
+    }
+    if (value < 0) { out = "-" + out; }
+    return out;
+}
+
+pub class Base62Result {
+    Ok: bool;
+    Value: int64;
+}
+
+fn BadBase62() -> Base62Result { return new Base62Result { Ok:false, Value:0 }; }
+
+pub fn TryFromBase62(text: string) -> Base62Result {
+    const alpha: string = Alphabet();
+    if (text.Len() < 1 || text.Len() > 12) { return BadBase62(); }
+    var s: string = text;
+    var negative: bool = false;
+    if (s.StartsWith("-")) { negative = true; s = s.Substr(1, s.Len() - 1); }
+    if (s == "" || (s.StartsWith("0") && (s.Len() > 1 || negative))) { return BadBase62(); }
+    var limit: int64 = -9223372036854775807;
+    if (negative) { limit = -9223372036854775807 - 1; }
+    var out: int64 = 0;
+    var i: int32 = 0;
+    while (i < s.Len()) {
+        const c: string = s.Substr(i, 1);
+        const at: int64 = alpha.IndexOf(c);
+        if (at < 0 || out < limit / 62) { return BadBase62(); }
+        out *= 62;
+        if (out < limit + at) { return BadBase62(); }
+        out -= at;
+        i += 1;
+    }
+    if (!negative) { out = -out; }
+    return new Base62Result { Ok:true, Value:out };
+}
+
+pub fn FromBase62(text: string) -> int64 { return TryFromBase62(text).Value; }

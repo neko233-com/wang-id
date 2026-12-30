@@ -1,62 +1,62 @@
-import "../src/lib.wang" as id;
+import "../src/IdCodec.wang" as IdCodec;
 
 @Test
 fn generates_monotonic_ids_for_same_clock() {
-    let g = id.New(7);
-    let base: int64 = 1704067200000;
-    let a = g.NextAt(base);
-    let b = g.NextAt(base);
-    let c = g.NextAt(base);
+    const g = IdCodec.New(7);
+    const base: int64 = 1704067200000;
+    const a = g.NextAt(base);
+    const b = g.NextAt(base);
+    const c = g.NextAt(base);
     Assert(b > a);
     Assert(c > b);
-    let p = id.Parse(a);
+    const p = IdCodec.Parse(a);
     AssertEq(p.TimestampMs, base);
     AssertEq(p.Worker, 7);
     AssertEq(p.Sequence, 0);
-    AssertEq(id.Parse(b).Sequence, 1);
-    AssertEq(id.Parse(c).Sequence, 2);
+    AssertEq(IdCodec.Parse(b).Sequence, 1);
+    AssertEq(IdCodec.Parse(c).Sequence, 2);
 }
 
 @Test
 fn rolls_sequence_into_next_millisecond() {
-    let g = id.New(1);
-    let base: int64 = 1704067200000;
+    const g = IdCodec.New(1);
+    const base: int64 = 1704067200000;
     var last: int64 = 0;
     var i: int64 = 0;
     while (i < 4100) {
         last = g.NextAt(base);
         i += 1;
     }
-    let p = id.Parse(last);
+    const p = IdCodec.Parse(last);
     Assert(p.TimestampMs > base);
     AssertEq(p.Sequence, 3);
 }
 
 @Test
 fn clamps_clock_rollback() {
-    let g = id.New(2);
-    let base: int64 = 1704067201000;
-    let a = g.NextAt(base);
-    let b = g.NextAt(base - 5000);
+    const g = IdCodec.New(2);
+    const base: int64 = 1704067201000;
+    const a = g.NextAt(base);
+    const b = g.NextAt(base - 5000);
     Assert(b > a);
-    Assert(id.Parse(b).TimestampMs >= base);
+    Assert(IdCodec.Parse(b).TimestampMs >= base);
 }
 
 @Test
-fn clamps_worker_range() {
-    let low = id.New(-3);
-    let high = id.New(99999);
-    AssertEq(low.Worker, 0);
-    AssertEq(high.Worker, 1023);
-    let p = id.Parse(low.NextAt(1704067200000));
-    AssertEq(p.Worker, 0);
+fn refuses_worker_range_without_collision() {
+    const low = IdCodec.New(-3);
+    const high = IdCodec.New(99999);
+    Assert(!low.Ok && !high.Ok);
+    AssertEq(low.NextAt(1704067200000), -1);
+    AssertEq(high.NextAt(1704067200000), -1);
+    Assert(IdCodec.New(0).Ok && IdCodec.New(1023).Ok);
 }
 
 @Test
 fn parses_roundtrip_fields() {
-    let g = id.New(512);
-    let v = g.NextAt(1704067300000);
-    let p = id.Parse(v);
+    const g = IdCodec.New(512);
+    const v = g.NextAt(1704067300000);
+    const p = IdCodec.Parse(v);
     AssertEq(p.TimestampMs, 1704067300000);
     AssertEq(p.Worker, 512);
     AssertEq(p.Sequence, 0);
@@ -64,11 +64,36 @@ fn parses_roundtrip_fields() {
 
 @Test
 fn base62_roundtrip() {
-    let g = id.New(3);
-    let v = g.NextAt(1704067200050);
-    let s = id.ToBase62(v);
+    const g = IdCodec.New(3);
+    const v = g.NextAt(1704067200050);
+    const s = IdCodec.ToBase62(v);
     Assert(s.Len() > 0);
-    AssertEq(id.FromBase62(s), v);
-    AssertEq(id.ToBase62(0), "0");
-    AssertEq(id.FromBase62("zz"), 62 * 61 + 61);
+    AssertEq(IdCodec.FromBase62(s), v);
+    AssertEq(IdCodec.ToBase62(0), "0");
+    AssertEq(IdCodec.FromBase62("zz"), 62 * 61 + 61);
+}
+
+@Test
+fn exact_terminal_snowflake_and_base62_boundaries() {
+    const g = IdCodec.New(1023);
+    AssertEq(g.NextAt(1704067199999), -1);
+    AssertEq(g.LastMs, 1704067199999);
+    AssertEq(g.NextAt(3903090455552), -1);
+    const first = g.NextAt(3903090455551);
+    Assert(first >= 0);
+    var end: int64 = first;
+    var i: int64 = 1;
+    while (i < 4096) { end = g.NextAt(3903090455551); i += 1; }
+    AssertEq(end, 9223372036854775807);
+    AssertEq(g.NextAt(3903090455551), -1);
+    AssertEq(g.Seq, 4095);
+    Assert(!IdCodec.Parse(-1).Ok);
+    const minimum: int64 = -9223372036854775807 - 1;
+    const lo = IdCodec.TryFromBase62(IdCodec.ToBase62(minimum));
+    const hi = IdCodec.TryFromBase62(IdCodec.ToBase62(9223372036854775807));
+    Assert(lo.Ok && lo.Value == minimum && hi.Ok && hi.Value == 9223372036854775807);
+    Assert(!IdCodec.TryFromBase62("zzzzzzzzzzz").Ok);
+    Assert(!IdCodec.TryFromBase62("00").Ok);
+    Assert(!IdCodec.TryFromBase62("-0").Ok);
+    Assert(!IdCodec.TryFromBase62(" 1").Ok);
 }

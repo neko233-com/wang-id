@@ -1,7 +1,7 @@
 [package]
 name = "wang-id"
-version = "0.1.0"
-entry = "src/lib.wang"
+version = "0.2.0"
+entry = "src/IdCodec.wang"
 description = "Snowflake IDs (41/10/12), deterministic clock injection, rollback clamping, parse helpers and Base62 for Wang"
 authors = ["Neko"]
 
